@@ -29,6 +29,7 @@ export const ShortcutHelpModal: React.FC<ShortcutHelpModalProps> = ({ isOpen, on
         { key: '2  または  x', desc: 'フォーカス行（または選択行）を「対象外（除外）」にする' },
         { key: '0  または  u', desc: 'フォーカス行（または選択行）を「未設定」に戻す' },
         { key: 'Enter', desc: 'フォーカス行の独自メモ編集を開始' },
+        { key: 'e', desc: 'フォーカス行の明細を編集・削除' },
       ],
     },
     {

@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useModal } from '../hooks/useModal';
-import { AutoRule } from '../types';
+import { AutoRule, MoneyForwardRecord } from '../types';
+import { evaluateRuleMatch } from '../utils/rulesEngine';
 import {
   X,
   Plus,
@@ -20,6 +21,8 @@ interface RuleModalProps {
   isOpen: boolean;
   onClose: () => void;
   rules: AutoRule[];
+  records?: MoneyForwardRecord[];
+  initialDraft?: Partial<Omit<AutoRule, 'id'>> | null;
   customFlags: string[];
   onSaveRules: (rules: AutoRule[]) => void;
   onApplyRules: (rules: AutoRule[], overwriteExisting: boolean) => void;
@@ -29,6 +32,8 @@ export const RuleModal: React.FC<RuleModalProps> = ({
   isOpen,
   onClose,
   rules,
+  records = [],
+  initialDraft = null,
   customFlags,
   onSaveRules,
   onApplyRules,
@@ -50,20 +55,73 @@ export const RuleModal: React.FC<RuleModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // モーダルを開くたび、またはバックアップ復元等で rules / customFlags が更新されたときに同期
+  // モーダルを開くたび、またはバックアップ復元等で rules / customFlags / initialDraft が更新されたときに同期
   useEffect(() => {
     if (isOpen) {
       setLocalRules(rules);
       setEditingRuleId(null);
       setEditingDraft(null);
-      setNewRule((prev) => ({
-        ...prev,
-        applyFlag: customFlags.includes(prev.applyFlag)
-          ? prev.applyFlag
-          : customFlags.find((f) => f === '清算対象') || customFlags[1] || '清算対象',
-      }));
+      const defaultFlag =
+        customFlags.find((f) => f === '清算対象') || customFlags[1] || '清算対象';
+      if (initialDraft) {
+        const draftFlag =
+          initialDraft.applyFlag && customFlags.includes(initialDraft.applyFlag) && initialDraft.applyFlag !== '未設定'
+            ? initialDraft.applyFlag
+            : defaultFlag;
+        setNewRule({
+          name: initialDraft.name || '',
+          targetField: initialDraft.targetField || 'content',
+          matchType: initialDraft.matchType || 'contains',
+          keyword: initialDraft.keyword || '',
+          applyFlag: draftFlag,
+          enabled: true,
+        });
+      } else {
+        setNewRule((prev) => ({
+          ...prev,
+          applyFlag: customFlags.includes(prev.applyFlag) ? prev.applyFlag : defaultFlag,
+        }));
+      }
     }
-  }, [isOpen, rules, customFlags]);
+  }, [isOpen, rules, customFlags, initialDraft]);
+
+  // 新規ルール入力中のリアルタイムヒット件数プレビュー
+  const newRulePreview = useMemo(() => {
+    if (!newRule.keyword.trim() || records.length === 0) return null;
+    const tempRule: AutoRule = { ...newRule, id: '__preview__', enabled: true };
+    const isSettlement =
+      tempRule.applyFlag === '清算対象' || tempRule.applyFlag === '精算対象';
+    let totalMatched = 0;
+    let unsetMatched = 0;
+    records.forEach((rec) => {
+      if (isSettlement && rec.transfer) return;
+      if (evaluateRuleMatch(rec, tempRule)) {
+        totalMatched++;
+        if (!rec.customFlag || rec.customFlag === '未設定') {
+          unsetMatched++;
+        }
+      }
+    });
+    return { totalMatched, unsetMatched };
+  }, [newRule, records]);
+
+  // 登録済みルールごとのヒット件数マップ
+  const ruleHitCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (records.length === 0) return map;
+    localRules.forEach((rule) => {
+      const isSettlement = rule.applyFlag === '清算対象' || rule.applyFlag === '精算対象';
+      let count = 0;
+      records.forEach((rec) => {
+        if (isSettlement && rec.transfer) return;
+        if (evaluateRuleMatch(rec, { ...rule, enabled: true })) {
+          count++;
+        }
+      });
+      map.set(rule.id, count);
+    });
+    return map;
+  }, [localRules, records]);
 
   const handleModalClose = () => {
     if (editingRuleId) {
@@ -82,16 +140,24 @@ export const RuleModal: React.FC<RuleModalProps> = ({
     setTimeout(() => setMessageToast(null), 3000);
   };
 
-  const handleAddRule = () => {
+  const handleAddRule = (applyImmediately = false) => {
     if (!newRule.keyword.trim()) return;
     const created: AutoRule = {
       ...newRule,
+      keyword: newRule.keyword.trim(),
       id: `rule-${Date.now()}`,
-      name: newRule.name.trim() || `「${newRule.keyword}」→ ${newRule.applyFlag}`,
+      name: newRule.name.trim() || `「${newRule.keyword.trim()}」→ ${newRule.applyFlag}`,
     };
     const updated = [...localRules, created];
     setLocalRules(updated);
     onSaveRules(updated);
+    if (applyImmediately) {
+      onApplyRules(updated, overwrite);
+      setShowAppliedToast(true);
+      setTimeout(() => setShowAppliedToast(false), 2500);
+    } else {
+      showMsg('ルールを保存しました');
+    }
     setNewRule({
       name: '',
       targetField: 'content',
@@ -352,16 +418,47 @@ export const RuleModal: React.FC<RuleModalProps> = ({
               </div>
             </div>
 
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleAddRule}
-                disabled={!newRule.keyword.trim()}
-                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-medium text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                ルールを保存
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="text-[11px] text-slate-500">
+                {newRulePreview ? (
+                  <span>
+                    現在の明細に{' '}
+                    <strong className="text-indigo-700 font-bold">
+                      {newRulePreview.totalMatched.toLocaleString()} 件
+                    </strong>{' '}
+                    一致（うち未設定{' '}
+                    <strong className="text-emerald-700 font-bold">
+                      {newRulePreview.unsetMatched.toLocaleString()} 件
+                    </strong>
+                    ）
+                  </span>
+                ) : (
+                  <span className="text-slate-400">
+                    キーワードを入力すると一致件数をプレビューします
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAddRule(false)}
+                  disabled={!newRule.keyword.trim()}
+                  className="px-3 py-1.5 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 border border-slate-300 font-medium text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  ルールのみ保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddRule(true)}
+                  disabled={!newRule.keyword.trim()}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  保存して今すぐ適用
+                </button>
+              </div>
             </div>
           </div>
 
@@ -568,6 +665,11 @@ export const RuleModal: React.FC<RuleModalProps> = ({
                           <span className="font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
                             → {rule.applyFlag}
                           </span>
+                          {records.length > 0 && (
+                            <span className="ml-1.5 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-500">
+                              {ruleHitCounts.get(rule.id) ?? 0}件一致
+                            </span>
+                          )}
                         </div>
                       </div>
 

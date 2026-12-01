@@ -1,26 +1,41 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { MoneyForwardRecord } from '../types';
 import { useModal } from '../hooks/useModal';
-import { X, PlusCircle, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
+import { normalizeDateString } from '../utils/dateUtils';
+import { X, PlusCircle, ArrowDownCircle, ArrowUpCircle, Pencil, Trash2, Save } from 'lucide-react';
 
 interface AddRecordModalProps {
   isOpen: boolean;
   onClose: () => void;
   onAddRecord: (record: Omit<MoneyForwardRecord, 'id'>) => void;
+  editingRecord?: MoneyForwardRecord | null;
+  onUpdateFullRecord?: (id: string, updates: Partial<MoneyForwardRecord>) => void;
+  onDeleteRecord?: (id: string) => void;
   customFlags: string[];
   existingRecords: MoneyForwardRecord[];
   currentPeriod: string; // 'ALL' | 'YEAR:2026' | 'MONTH:2026-08'
 }
 
+const toDateInputValue = (dateStr: string): string => {
+  const normalized = normalizeDateString(dateStr);
+  const match = normalized.match(/^(\d{4})\/(\d{2})\/(\d{2})/);
+  if (match) return `${match[1]}-${match[2]}-${match[3]}`;
+  return new Date().toISOString().slice(0, 10);
+};
+
 export const AddRecordModal: React.FC<AddRecordModalProps> = ({
   isOpen,
   onClose,
   onAddRecord,
+  editingRecord = null,
+  onUpdateFullRecord,
+  onDeleteRecord,
   customFlags,
   existingRecords,
   currentPeriod,
 }) => {
   const { overlayProps, dialogProps } = useModal(isOpen, onClose, { closeOnBackdrop: false });
+  const isEditMode = Boolean(editingRecord);
 
   // フォーム初期値の生成（現在の期間に基づく）
   const getInitialDate = () => {
@@ -41,23 +56,39 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
   const [institution, setInstitution] = useState('現金');
   const [customFlag, setCustomFlag] = useState(customFlags.includes('清算対象') ? '清算対象' : '未設定');
   const [customMemo, setCustomMemo] = useState('');
+  const [transfer, setTransfer] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // モーダルが開くたびに初期化
+  // モーダルが開くたびに初期化（編集モードなら対象レコードの値を展開）
   useEffect(() => {
     if (isOpen) {
-      setDate(getInitialDate());
-      setType('expense');
-      setAmountStr('');
-      setContent('');
-      setMajorCategory('未分類');
-      setMediumCategory('未分類');
-      setInstitution('現金');
-      setCustomFlag(customFlags.includes('清算対象') ? '清算対象' : '未設定');
-      setCustomMemo('');
-      setError(null);
+      if (editingRecord) {
+        setDate(toDateInputValue(editingRecord.date));
+        setType(editingRecord.amount > 0 ? 'income' : 'expense');
+        setAmountStr(String(Math.abs(editingRecord.amount)));
+        setContent(editingRecord.content || '');
+        setMajorCategory(editingRecord.majorCategory || '未分類');
+        setMediumCategory(editingRecord.mediumCategory || '未分類');
+        setInstitution(editingRecord.institution || '');
+        setCustomFlag(editingRecord.customFlag || '未設定');
+        setCustomMemo(editingRecord.customMemo || '');
+        setTransfer(Boolean(editingRecord.transfer));
+        setError(null);
+      } else {
+        setDate(getInitialDate());
+        setType('expense');
+        setAmountStr('');
+        setContent('');
+        setMajorCategory('未分類');
+        setMediumCategory('未分類');
+        setInstitution('現金');
+        setCustomFlag(customFlags.includes('清算対象') ? '清算対象' : '未設定');
+        setCustomMemo('');
+        setTransfer(false);
+        setError(null);
+      }
     }
-  }, [isOpen, currentPeriod, customFlags]);
+  }, [isOpen, editingRecord, currentPeriod, customFlags]);
 
   // 既存レコードから大項目・中項目・金融機関の候補を抽出
   const categoryTree = useMemo(() => {
@@ -74,15 +105,17 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
   const majorCategoryOptions = useMemo(() => {
     const set = new Set(Object.keys(categoryTree));
     set.add('未分類');
+    if (majorCategory) set.add(majorCategory);
     return Array.from(set).sort();
-  }, [categoryTree]);
+  }, [categoryTree, majorCategory]);
 
   const mediumCategoryOptions = useMemo(() => {
     const mediums = categoryTree[majorCategory];
     const set = new Set(mediums ? Array.from(mediums) : []);
     set.add('未分類');
+    if (mediumCategory) set.add(mediumCategory);
     return Array.from(set).sort();
-  }, [categoryTree, majorCategory]);
+  }, [categoryTree, majorCategory, mediumCategory]);
 
   const institutionOptions = useMemo(() => {
     const set = new Set<string>();
@@ -115,33 +148,64 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
     }
 
     const numAmount = parseFloat(amountStr.replace(/,/g, ''));
-    if (isNaN(numAmount) || numAmount <= 0) {
+    if (isNaN(numAmount) || numAmount < 0 || (!isEditMode && numAmount <= 0)) {
       setError('有効な金額（1円以上）を入力してください');
       return;
     }
 
     // マネーフォワードの仕様に合わせる（支出はマイナス、収入はプラス）
-    const finalAmount = type === 'expense' ? -Math.abs(numAmount) : Math.abs(numAmount);
+    const finalAmount = numAmount === 0 ? 0 : type === 'expense' ? -Math.abs(numAmount) : Math.abs(numAmount);
     // 日付表記を YYYY/MM/DD に統一
-    const formattedDate = date.replace(/-/g, '/');
+    const formattedDate = normalizeDateString(date);
+    const resolvedFlag =
+      transfer && (customFlag === '清算対象' || customFlag === '精算対象')
+        ? '未設定'
+        : customFlag || '未設定';
 
-    onAddRecord({
-      date: formattedDate,
-      content: trimmedContent,
-      amount: finalAmount,
-      rawAmount: numAmount,
-      majorCategory: majorCategory.trim() || '未分類',
-      mediumCategory: mediumCategory.trim() || '未分類',
-      institution: institution.trim() || '現金',
-      calculationTarget: true,
-      memo: '',
-      transfer: false,
-      mfId: '',
-      customFlag: customFlag || '未設定',
-      customMemo: customMemo.trim(),
-    });
+    if (isEditMode && editingRecord && onUpdateFullRecord) {
+      onUpdateFullRecord(editingRecord.id, {
+        date: formattedDate,
+        content: trimmedContent,
+        amount: finalAmount,
+        rawAmount: finalAmount,
+        majorCategory: majorCategory.trim() || '未分類',
+        mediumCategory: mediumCategory.trim() || '未分類',
+        institution: institution.trim() || '',
+        transfer,
+        customFlag: resolvedFlag,
+        customMemo: customMemo.trim(),
+      });
+    } else {
+      onAddRecord({
+        date: formattedDate,
+        content: trimmedContent,
+        amount: finalAmount,
+        rawAmount: finalAmount,
+        majorCategory: majorCategory.trim() || '未分類',
+        mediumCategory: mediumCategory.trim() || '未分類',
+        institution: institution.trim() || '現金',
+        calculationTarget: true,
+        memo: '',
+        transfer,
+        mfId: '',
+        customFlag: resolvedFlag,
+        customMemo: customMemo.trim(),
+      });
+    }
 
     onClose();
+  };
+
+  const handleDelete = () => {
+    if (!editingRecord || !onDeleteRecord) return;
+    if (
+      confirm(
+        `以下の明細を削除しますか？\n※削除後も Cmd+Z（Ctrl+Z）で元に戻せます。\n\n・日付: ${editingRecord.date}\n・内容: ${editingRecord.content}\n・金額: ¥${editingRecord.amount.toLocaleString()}`
+      )
+    ) {
+      onDeleteRecord(editingRecord.id);
+      onClose();
+    }
   };
 
   if (!isOpen) return null;
@@ -158,12 +222,22 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
         {/* ヘッダー */}
         <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center">
-              <PlusCircle className="w-4 h-4" />
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                isEditMode ? 'bg-indigo-100 text-indigo-600' : 'bg-emerald-100 text-emerald-600'
+              }`}
+            >
+              {isEditMode ? <Pencil className="w-4 h-4" /> : <PlusCircle className="w-4 h-4" />}
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-800">明細を手動追加</h2>
-              <p className="text-xs text-slate-500">現金や未連携の明細をリストに追加します</p>
+              <h2 className="text-base font-bold text-slate-800">
+                {isEditMode ? '明細を編集' : '明細を手動追加'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {isEditMode
+                  ? '日付・金額・内容・カテゴリ・フラグなどを修正できます'
+                  : '現金や未連携の明細をリストに追加します'}
+              </p>
             </div>
           </div>
           <button
@@ -224,7 +298,7 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold">¥</span>
                 <input
                   type="number"
-                  min="1"
+                  min={isEditMode ? '0' : '1'}
                   step="1"
                   placeholder="3000"
                   value={amountStr}
@@ -308,7 +382,11 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
               >
                 {customFlags.map((flag) => (
-                  <option key={flag} value={flag}>
+                  <option
+                    key={flag}
+                    value={flag}
+                    disabled={transfer && (flag === '清算対象' || flag === '精算対象')}
+                  >
                     {flag}
                   </option>
                 ))}
@@ -344,22 +422,69 @@ export const AddRecordModal: React.FC<AddRecordModalProps> = ({
             />
           </div>
 
+          {/* 編集モード時は振替トグルも表示 */}
+          {isEditMode && (
+            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer pt-0.5">
+              <input
+                type="checkbox"
+                checked={transfer}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setTransfer(checked);
+                  if (checked && (customFlag === '清算対象' || customFlag === '精算対象')) {
+                    setCustomFlag('未設定');
+                  }
+                }}
+                className="rounded text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>振替として扱う（収支集計・清算対象から除外）</span>
+            </label>
+          )}
+
           {/* フッターボタン */}
-          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-            >
-              キャンセル<span className="hidden sm:inline"> (Esc)</span>
-            </button>
-            <button
-              type="submit"
-              className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-all shadow-xs cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>明細を追加する<span className="hidden sm:inline"> (Enter)</span></span>
-            </button>
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2.5">
+            <div>
+              {isEditMode && onDeleteRecord && (
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  className="flex items-center gap-1 px-3 py-2 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>この明細を削除</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              >
+                キャンセル<span className="hidden sm:inline"> (Esc)</span>
+              </button>
+              <button
+                type="submit"
+                className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white rounded-lg transition-all shadow-xs cursor-pointer ${
+                  isEditMode
+                    ? 'bg-indigo-600 hover:bg-indigo-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {isEditMode ? (
+                  <>
+                    <Save className="w-4 h-4" />
+                    <span>変更を保存<span className="hidden sm:inline"> (Enter)</span></span>
+                  </>
+                ) : (
+                  <>
+                    <PlusCircle className="w-4 h-4" />
+                    <span>明細を追加する<span className="hidden sm:inline"> (Enter)</span></span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

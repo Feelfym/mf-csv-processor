@@ -4,12 +4,40 @@ import { TrendingDown, TrendingUp, Tag, Layers, CheckCheck } from 'lucide-react'
 
 interface SummaryCardsProps {
   records: MoneyForwardRecord[];
+  previousRecords?: MoneyForwardRecord[];
+  previousPeriodLabel?: string | null;
   customFlags: string[];
   onMarkAsSettled?: (count: number, sum: number) => void;
 }
 
+const formatDeltaBadge = (
+  current: number,
+  previous: number,
+  invertGoodColor = false
+): { text: string; className: string } => {
+  const diff = current - previous;
+  const sign = diff > 0 ? '+' : diff < 0 ? '-' : '±';
+  const absDiff = Math.abs(diff);
+  const pct =
+    previous !== 0 ? ` (${diff >= 0 ? '+' : ''}${((diff / Math.abs(previous)) * 100).toFixed(1)}%)` : '';
+  const text = `${sign}¥${absDiff.toLocaleString()}${pct}`;
+
+  if (diff === 0) {
+    return { text: '±¥0 (0.0%)', className: 'text-slate-500 bg-slate-100' };
+  }
+  const isPositiveGood = invertGoodColor ? diff < 0 : diff > 0;
+  return {
+    text,
+    className: isPositiveGood
+      ? 'text-emerald-700 bg-emerald-50'
+      : 'text-rose-700 bg-rose-50',
+  };
+};
+
 export const SummaryCards: React.FC<SummaryCardsProps> = React.memo(({
   records,
+  previousRecords,
+  previousPeriodLabel,
   customFlags,
   onMarkAsSettled,
 }) => {
@@ -20,6 +48,25 @@ export const SummaryCards: React.FC<SummaryCardsProps> = React.memo(({
   // 収入
   const validIncomes = records.filter((r) => !r.transfer && r.amount > 0);
   const totalIncome = validIncomes.reduce((sum, r) => sum + r.amount, 0);
+
+  // 前月比較用サマリー（前月データがある場合のみ算出）
+  const hasPrev = Boolean(previousRecords && previousRecords.length > 0);
+  const prevExpense = hasPrev
+    ? previousRecords!
+        .filter((r) => !r.transfer && r.amount < 0)
+        .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+    : 0;
+  const prevIncome = hasPrev
+    ? previousRecords!
+        .filter((r) => !r.transfer && r.amount > 0)
+        .reduce((sum, r) => sum + r.amount, 0)
+    : 0;
+  const expenseDelta = hasPrev ? formatDeltaBadge(totalExpense, prevExpense, true) : null;
+  const incomeDelta = hasPrev ? formatDeltaBadge(totalIncome, prevIncome, false) : null;
+  const balanceDelta = hasPrev
+    ? formatDeltaBadge(totalIncome - totalExpense, prevIncome - prevExpense, false)
+    : null;
+  const prevPrefix = previousPeriodLabel ? `${previousPeriodLabel}比` : '前月比';
 
   // フラグ別集計（未設定以外、清算対象からは振替を除外）
   // 支出（マイナス）と割引・返金（プラス）を相殺した「実質金額（純額）」を算出
@@ -60,6 +107,16 @@ export const SummaryCards: React.FC<SummaryCardsProps> = React.memo(({
             ¥{totalExpense.toLocaleString()}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">{validExpenses.length} 件の支出</p>
+          {expenseDelta && (
+            <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] text-slate-400">{prevPrefix}</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded font-mono ${expenseDelta.className}`}
+              >
+                {expenseDelta.text}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* 総収入 */}
@@ -72,6 +129,16 @@ export const SummaryCards: React.FC<SummaryCardsProps> = React.memo(({
             ¥{totalIncome.toLocaleString()}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">{validIncomes.length} 件の収入</p>
+          {incomeDelta && (
+            <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] text-slate-400">{prevPrefix}</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded font-mono ${incomeDelta.className}`}
+              >
+                {incomeDelta.text}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* 収支差額 */}
@@ -88,6 +155,16 @@ export const SummaryCards: React.FC<SummaryCardsProps> = React.memo(({
             ¥{(totalIncome - totalExpense).toLocaleString()}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">全 {records.length} 件</p>
+          {balanceDelta && (
+            <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+              <span className="text-[10px] text-slate-400">{prevPrefix}</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded font-mono ${balanceDelta.className}`}
+              >
+                {balanceDelta.text}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* フラグ付き明細の件数 */}

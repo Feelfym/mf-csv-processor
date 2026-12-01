@@ -17,7 +17,12 @@ import {
   mergeAndDeduplicateRecords,
 } from './utils/csvParser';
 import { saveToGoogleSheetsViaGas } from './utils/gasApi';
-import { filterRecordsByPeriod, getAvailablePeriods } from './utils/dateUtils';
+import {
+  filterRecordsByPeriod,
+  getAvailablePeriods,
+  getPreviousMonthPeriod,
+  normalizeDateString,
+} from './utils/dateUtils';
 import { applyFiltersToRecords, DEFAULT_FILTERS } from './utils/filterUtils';
 
 import { Header } from './components/Header';
@@ -32,8 +37,10 @@ import { ShortcutHelpModal } from './components/ShortcutHelpModal';
 import { ImportModal } from './components/ImportModal';
 import { NotebookLmExportModal } from './components/NotebookLmExportModal';
 import { AddRecordModal } from './components/AddRecordModal';
+import { SplitRecordModal } from './components/SplitRecordModal';
 import { CheckCircle, AlertTriangle, X } from 'lucide-react';
 import { isAnyModalOpen } from './hooks/useModal';
+import { useTheme } from './hooks/useTheme';
 import {
   isFirebaseConfigured,
   signInWithGoogle,
@@ -87,6 +94,9 @@ interface ToastAction {
 }
 
 export function App() {
+  // 外観テーマ（ライト / ダーク / システム連動）
+  const { themeMode, setThemeMode, cycleTheme } = useTheme();
+
   // 設定 & ルール
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [rules, setRules] = useState<AutoRule[]>(loadRules);
@@ -110,9 +120,12 @@ export function App() {
   // モーダル開閉
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isRulesOpen, setIsRulesOpen] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState<Partial<Omit<AutoRule, 'id'>> | null>(null);
   const [isShortcutHelpOpen, setIsShortcutHelpOpen] = useState(false);
   const [isNotebookLmModalOpen, setIsNotebookLmModalOpen] = useState(false);
   const [isAddRecordOpen, setIsAddRecordOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<MoneyForwardRecord | null>(null);
+  const [splittingRecord, setSplittingRecord] = useState<MoneyForwardRecord | null>(null);
 
   // 通信状態・ブラウザ保存エラー状態・クラウド同期状態
   const [isSaving, setIsSaving] = useState(false);
@@ -557,6 +570,7 @@ export function App() {
   }, [cloudReadyUid, applyLoadedCloudData]);
 
   // ログイン中のデータ変更を 1.5 秒デバウンスで自動差分保存
+  // ※ selectedPeriod の閲覧切替だけでは書き込み・他端末通知を発生させない
   useEffect(() => {
     const user = cloudUserRef.current;
     if (!user || !isCloudReadyRef.current) return;
@@ -581,7 +595,7 @@ export function App() {
         cloudSaveTimerRef.current = null;
       }
     };
-  }, [records, rules, settings, fileName, selectedPeriod, pushToCloud]);
+  }, [records, rules, settings, fileName, pushToCloud]);
 
   // タブ復帰時に別端末からの更新がないか軽量チェック（1 Read）＋ 非表示時に未送信分を即時保存
   useEffect(() => {
@@ -882,6 +896,20 @@ export function App() {
   // サマリー・グラフ用の遅延値（ボタン操作のUI応答を最優先にし、重いグラフ再計算を後追いにする）
   const deferredFilteredRecords = useDeferredValue(fullyFilteredRecords);
   const deferredPeriodRecords = useDeferredValue(periodFilteredRecords);
+  const deferredAllRecords = useDeferredValue(records);
+
+  // 前月比比較用のレコード（月選択中のみ前月データを同じフィルタ条件で集計）
+  const previousMonthInfo = useMemo(() => {
+    const prevPeriod = getPreviousMonthPeriod(selectedPeriod);
+    if (!prevPeriod) return { records: [] as MoneyForwardRecord[], label: null as string | null };
+    const prevRaw = filterRecordsByPeriod(records, prevPeriod);
+    if (prevRaw.length === 0) return { records: [] as MoneyForwardRecord[], label: null as string | null };
+    const filtered = applyFiltersToRecords(prevRaw, filters);
+    const [, ym] = prevPeriod.split(':');
+    const [, m] = ym.split('-');
+    return { records: filtered, label: `${parseInt(m, 10)}月` };
+  }, [records, selectedPeriod, filters]);
+  const deferredPreviousMonthRecords = useDeferredValue(previousMonthInfo.records);
 
   // 現在の期間ラベル
   const currentPeriodLabel = useMemo(() => {
@@ -905,7 +933,10 @@ export function App() {
     }
 
     commitRecords(
-      (prev) => [recordToAdd, ...prev].sort((a, b) => b.date.localeCompare(a.date)),
+      (prev) =>
+        [recordToAdd, ...prev].sort((a, b) =>
+          normalizeDateString(b.date).localeCompare(normalizeDateString(a.date))
+        ),
       `明細「${recordToAdd.content}」の追加`,
       fileName ? {} : { fileName: 'manual_entry.csv' }
     );
@@ -917,6 +948,83 @@ export function App() {
       undoAction
     );
   };
+
+  // 明細の全項目編集（編集モーダルから）
+  const handleSaveEditedRecord = useCallback(
+    (id: string, updates: Partial<MoneyForwardRecord>) => {
+      const target = recordsRef.current.find((r) => r.id === id);
+      if (!target) return;
+
+      commitRecords(
+        (prev) =>
+          prev
+            .map((r) => (r.id === id ? { ...r, ...updates } : r))
+            .sort((a, b) =>
+              normalizeDateString(b.date).localeCompare(normalizeDateString(a.date))
+            ),
+        `明細「${updates.content || target.content}」の編集`
+      );
+      showToast('success', `明細「${updates.content || target.content}」を更新しました`, undoAction);
+    },
+    [commitRecords]
+  );
+
+  // 明細の個別削除
+  const handleDeleteRecord = useCallback(
+    (id: string) => {
+      const target = recordsRef.current.find((r) => r.id === id);
+      if (!target) return;
+
+      commitRecords(
+        (prev) => prev.filter((r) => r.id !== id),
+        `明細「${target.content}」の削除`
+      );
+      showToast('info', `明細「${target.content}」を削除しました`, undoAction);
+    },
+    [commitRecords]
+  );
+
+  // 明細の折半・分割
+  const handleSplitRecord = useCallback(
+    (originalId: string, parts: [MoneyForwardRecord, MoneyForwardRecord]) => {
+      const target = recordsRef.current.find((r) => r.id === originalId);
+      if (!target) return;
+
+      commitRecords(
+        (prev) => {
+          const idx = prev.findIndex((r) => r.id === originalId);
+          if (idx === -1) return prev;
+          return [...prev.slice(0, idx), parts[0], parts[1], ...prev.slice(idx + 1)];
+        },
+        `明細「${target.content}」の分割`
+      );
+
+      showToast(
+        'success',
+        `「${target.content}」を ¥${Math.abs(parts[0].amount).toLocaleString()} / ¥${Math.abs(parts[1].amount).toLocaleString()} に分割しました`,
+        undoAction
+      );
+    },
+    [commitRecords]
+  );
+
+  // 明細行からワンクリックで自動ルール作成モーダルを開く
+  const handleCreateRuleFromRecord = useCallback((record: MoneyForwardRecord) => {
+    const preferredFlag =
+      record.customFlag && record.customFlag !== '未設定'
+        ? record.customFlag
+        : settingsRef.current.customFlags.includes('清算対象')
+        ? '清算対象'
+        : settingsRef.current.customFlags[1] || '清算対象';
+
+    setRuleDraft({
+      targetField: 'content',
+      matchType: 'contains',
+      keyword: record.content,
+      applyFlag: preferredFlag,
+    });
+    setIsRulesOpen(true);
+  }, []);
 
   // 明細の個別更新（参照を安定化してカード/行の不要な再レンダリングを防止）
   const handleUpdateRecord = useCallback(
@@ -1136,19 +1244,34 @@ export function App() {
     }
   };
 
-  // ヘッダーからの追加ファイル選択ハンドラ
+  // ヘッダーからの追加ファイル選択ハンドラ（複数CSV一括対応）
   const handleHeaderFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length === 0) return;
     try {
-      const buffer = await file.arrayBuffer();
-      const decoded = decodeCsvBuffer(buffer);
-      const parsed = parseMoneyForwardCsv(decoded);
-      if (parsed.length === 0) {
+      let merged: MoneyForwardRecord[] = [];
+      let lastDecoded = '';
+
+      for (const file of files) {
+        const buffer = await file.arrayBuffer();
+        const decoded = decodeCsvBuffer(buffer);
+        lastDecoded = decoded;
+        const parsed = parseMoneyForwardCsv(decoded);
+        if (merged.length === 0) {
+          merged = parsed;
+        } else if (parsed.length > 0) {
+          merged = mergeAndDeduplicateRecords(merged, parsed).mergedRecords;
+        }
+      }
+
+      if (merged.length === 0) {
         showToast('error', 'CSVから明細データを取得できませんでした');
         return;
       }
-      handleDataLoaded(parsed, file.name, decoded);
+
+      const displayFileName =
+        files.length === 1 ? files[0].name : `${files[0].name} ほか${files.length - 1}件`;
+      handleDataLoaded(merged, displayFileName, lastDecoded);
     } catch (err: any) {
       showToast('error', `CSVの読み込みに失敗しました: ${err.message}`);
     } finally {
@@ -1158,11 +1281,12 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* 隠しファイル入力（ヘッダーからのCSV追加取込用） */}
+      {/* 隠しファイル入力（ヘッダーからのCSV追加取込用・複数ファイル対応） */}
       <input
         ref={hiddenFileInputRef}
         type="file"
         accept=".csv,text/csv"
+        multiple
         onChange={handleHeaderFileInputChange}
         className="hidden"
       />
@@ -1201,6 +1325,9 @@ export function App() {
         onGoogleLogin={handleGoogleLogin}
         onGoogleLogout={handleGoogleLogout}
         onManualSync={handleManualSync}
+        themeMode={themeMode}
+        onSetThemeMode={setThemeMode}
+        onCycleTheme={cycleTheme}
       />
 
       {/* ブラウザ保存失敗時の警告バナー */}
@@ -1243,17 +1370,22 @@ export function App() {
               onDeletePeriod={handleDeletePeriod}
             />
 
-            {/* サマリーカード（現在のフィルタ状態に連動） */}
+            {/* サマリーカード（現在のフィルタ状態に連動・前月比表示対応） */}
             <SummaryCards
               records={deferredFilteredRecords}
+              previousRecords={deferredPreviousMonthRecords}
+              previousPeriodLabel={previousMonthInfo.label}
               customFlags={settings.customFlags}
               onMarkAsSettled={handleMarkAsSettled}
             />
 
-            {/* カテゴリ & フラグ分析チャート（現在のフィルタ状態に連動 & クリックで絞り込み） */}
+            {/* カテゴリ・フラグ・月次推移分析チャート */}
             <CategoryChart
               records={deferredFilteredRecords}
               allPeriodRecords={deferredPeriodRecords}
+              allRecords={deferredAllRecords}
+              selectedPeriod={selectedPeriod}
+              onSelectPeriod={setSelectedPeriod}
               filters={filters}
               onFiltersChange={setFilters}
             />
@@ -1266,9 +1398,15 @@ export function App() {
               onFiltersChange={setFilters}
               customFlags={settings.customFlags}
               onUpdateRecord={handleUpdateRecord}
+              onEditRecord={setEditingRecord}
+              onSplitRecord={setSplittingRecord}
+              onCreateRuleFromRecord={handleCreateRuleFromRecord}
               onBatchUpdateFlag={handleBatchUpdateFlag}
               onOpenShortcutHelp={() => setIsShortcutHelpOpen(true)}
-              onOpenAddRecord={() => setIsAddRecordOpen(true)}
+              onOpenAddRecord={() => {
+                setEditingRecord(null);
+                setIsAddRecordOpen(true);
+              }}
               searchRef={searchInputRef}
             />
           </div>
@@ -1290,8 +1428,13 @@ export function App() {
 
       <RuleModal
         isOpen={isRulesOpen}
-        onClose={() => setIsRulesOpen(false)}
+        onClose={() => {
+          setIsRulesOpen(false);
+          setRuleDraft(null);
+        }}
         rules={rules}
+        records={records}
+        initialDraft={ruleDraft}
         customFlags={settings.customFlags}
         onSaveRules={handleSaveRules}
         onApplyRules={handleApplyRules}
@@ -1331,14 +1474,29 @@ export function App() {
         />
       )}
 
-      {/* 明細手動追加モーダル */}
+      {/* 明細手動追加 / 編集モーダル */}
       <AddRecordModal
-        isOpen={isAddRecordOpen}
-        onClose={() => setIsAddRecordOpen(false)}
+        isOpen={isAddRecordOpen || Boolean(editingRecord)}
+        onClose={() => {
+          setIsAddRecordOpen(false);
+          setEditingRecord(null);
+        }}
         onAddRecord={handleAddRecord}
+        editingRecord={editingRecord}
+        onUpdateFullRecord={handleSaveEditedRecord}
+        onDeleteRecord={handleDeleteRecord}
         customFlags={settings.customFlags}
         existingRecords={records}
         currentPeriod={selectedPeriod}
+      />
+
+      {/* 明細折半・分割モーダル */}
+      <SplitRecordModal
+        isOpen={Boolean(splittingRecord)}
+        onClose={() => setSplittingRecord(null)}
+        record={splittingRecord}
+        customFlags={settings.customFlags}
+        onSplitRecord={handleSplitRecord}
       />
 
       {/* トースト通知（スマホは下部ボタンを隠さないようヘッダー直下、PCは右下に表示） */}

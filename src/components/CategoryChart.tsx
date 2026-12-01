@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { MoneyForwardRecord, FilterOptions } from '../types';
 import { applyFiltersToRecords } from '../utils/filterUtils';
+import { normalizeYearMonth } from '../utils/dateUtils';
 import {
   PieChart,
   Pie,
@@ -11,12 +12,25 @@ import {
   Bar,
   XAxis,
   YAxis,
+  CartesianGrid,
+  Legend,
 } from 'recharts';
-import { PieChart as PieIcon, BarChart3, Filter, X, ArrowLeft, AlertCircle } from 'lucide-react';
+import {
+  PieChart as PieIcon,
+  BarChart3,
+  TrendingUp,
+  Filter,
+  X,
+  ArrowLeft,
+  AlertCircle,
+} from 'lucide-react';
 
 interface CategoryChartProps {
   records: MoneyForwardRecord[];
   allPeriodRecords?: MoneyForwardRecord[]; // チャート全体の母集団（大項目・フラグ比率把握用）
+  allRecords?: MoneyForwardRecord[]; // 全期間レコード（月次推移グラフ用）
+  selectedPeriod?: string;
+  onSelectPeriod?: (period: string) => void;
   filters: FilterOptions;
   onFiltersChange: (newFilters: FilterOptions) => void;
 }
@@ -37,10 +51,13 @@ const COLORS = [
 export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
   records,
   allPeriodRecords,
+  allRecords,
+  selectedPeriod = 'ALL',
+  onSelectPeriod,
   filters,
   onFiltersChange,
 }) => {
-  const [viewType, setViewType] = useState<'category' | 'flag'>('category');
+  const [viewType, setViewType] = useState<'category' | 'flag' | 'monthly'>('category');
 
   const isFilteringCategory = filters.selectedMajorCategory !== 'ALL';
   const isFilteringFlag = filters.selectedFlag !== 'ALL';
@@ -114,6 +131,58 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
     return flagData.reduce((sum, d) => sum + d.value, 0);
   }, [flagData]);
 
+  // 月次推移ビューの集計（全期間または選択年のレコードに現在のテーブルフィルタを適用）
+  const monthlyData = useMemo(() => {
+    const source = allRecords && allRecords.length > 0 ? allRecords : baseRecords;
+    const filtered = applyFiltersToRecords(source, filters);
+    const targetYear = selectedPeriod.startsWith('YEAR:')
+      ? selectedPeriod.replace('YEAR:', '')
+      : null;
+
+    const map = new Map<string, { expense: number; income: number; count: number }>();
+    filtered.forEach((r) => {
+      if (r.transfer) return;
+      const ym = normalizeYearMonth(r.date);
+      if (!ym) return;
+      if (targetYear && !ym.startsWith(`${targetYear}-`)) return;
+
+      const cur = map.get(ym) || { expense: 0, income: 0, count: 0 };
+      if (r.amount < 0) {
+        cur.expense += Math.abs(r.amount);
+      } else if (r.amount > 0) {
+        cur.income += r.amount;
+      }
+      cur.count += 1;
+      map.set(ym, cur);
+    });
+
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, data]) => {
+        const [y, m] = month.split('-');
+        return {
+          month,
+          label: `${y.slice(2)}/${m}`,
+          fullLabel: `${y}年${parseInt(m, 10)}月`,
+          expense: data.expense,
+          income: data.income,
+          balance: data.income - data.expense,
+          count: data.count,
+        };
+      });
+  }, [allRecords, baseRecords, filters, selectedPeriod]);
+
+  const hasIncomeInMonthly = useMemo(
+    () => !filters.onlyExpense && monthlyData.some((d) => d.income > 0),
+    [filters.onlyExpense, monthlyData]
+  );
+
+  const handleMonthClick = (month: string) => {
+    if (!onSelectPeriod) return;
+    const target = `MONTH:${month}`;
+    onSelectPeriod(selectedPeriod === target ? 'ALL' : target);
+  };
+
   // 大項目クリックハンドラ（トグル）
   const handleCategoryClick = (categoryName: string) => {
     if (isFilteringCategory) {
@@ -139,7 +208,12 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
   };
 
   // 支出が0件の場合のメッセージ表示
-  const hasNoData = viewType === 'category' ? categoryExpenses.length === 0 : flagData.length === 0;
+  const hasNoData =
+    viewType === 'category'
+      ? categoryExpenses.length === 0
+      : viewType === 'flag'
+      ? flagData.length === 0
+      : monthlyData.length === 0;
 
   return (
     <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -151,9 +225,13 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
                 ? isFilteringCategory
                   ? `支出の内訳・分析（${filters.selectedMajorCategory} の中項目別）`
                   : '支出の内訳・分析（大項目別）'
-                : isFilteringCategory
-                ? `フラグ別内訳（${filters.selectedMajorCategory}）`
-                : 'フラグ別内訳'}
+                : viewType === 'flag'
+                ? isFilteringCategory
+                  ? `フラグ別内訳（${filters.selectedMajorCategory}）`
+                  : 'フラグ別内訳'
+                : selectedPeriod.startsWith('YEAR:')
+                ? `月次収支推移（${selectedPeriod.replace('YEAR:', '')}年）`
+                : '月次収支推移'}
             </h3>
 
             {/* 大項目選択中に「すべての大項目に戻る」ボタン */}
@@ -194,7 +272,9 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
             )}
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
-            {isFilteringCategory && viewType === 'category'
+            {viewType === 'monthly'
+              ? '月をクリックすると対象期間をその月に切り替えます（現在の絞込条件も反映）'
+              : isFilteringCategory && viewType === 'category'
               ? `${filters.selectedMajorCategory} の中項目別の詳細内訳を表示しています`
               : '項目をクリックすると、そのカテゴリやフラグでテーブルを即座に絞り込みます'}
           </p>
@@ -225,14 +305,139 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
             <BarChart3 className="w-3.5 h-3.5" />
             フラグ別
           </button>
+          <button
+            type="button"
+            onClick={() => setViewType('monthly')}
+            className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer ${
+              viewType === 'monthly'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            月次推移
+          </button>
         </div>
       </div>
 
       {hasNoData ? (
         <div className="py-12 flex flex-col items-center justify-center text-slate-400 space-y-2">
           <AlertCircle className="w-8 h-8 text-slate-300" />
-          <p className="text-xs">条件に一致する支出データがありません</p>
+          <p className="text-xs">条件に一致するデータがありません</p>
           <p className="text-[11px] text-slate-400">フィルター条件を変更するか解除してください</p>
+        </div>
+      ) : viewType === 'monthly' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          <div className="lg:col-span-8 h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={monthlyData}
+                margin={{ top: 10, right: 16, left: 4, bottom: 5 }}
+                onClick={(e) => {
+                  const payload = e?.activePayload?.[0]?.payload;
+                  if (payload?.month) {
+                    handleMonthClick(payload.month);
+                  }
+                }}
+                className="cursor-pointer"
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                <YAxis
+                  tick={{ fontSize: 11 }}
+                  width={56}
+                  tickFormatter={(v) =>
+                    Math.abs(v) >= 10000 ? `${Math.round(v / 10000)}万` : `¥${v}`
+                  }
+                />
+                <Tooltip
+                  labelFormatter={(_, payload) => payload?.[0]?.payload?.fullLabel || ''}
+                  formatter={(value: any, name: any) => [
+                    `¥${Number(value || 0).toLocaleString()}`,
+                    name === 'expense' ? '支出' : '収入',
+                  ]}
+                />
+                {hasIncomeInMonthly && (
+                  <Legend
+                    formatter={(value) => (value === 'expense' ? '支出' : '収入')}
+                    wrapperStyle={{ fontSize: '11px' }}
+                  />
+                )}
+                {hasIncomeInMonthly && (
+                  <Bar
+                    dataKey="income"
+                    name="income"
+                    fill="#10b981"
+                    radius={[4, 4, 0, 0]}
+                    isAnimationActive={false}
+                  />
+                )}
+                <Bar
+                  dataKey="expense"
+                  name="expense"
+                  fill="#f43f5e"
+                  radius={[4, 4, 0, 0]}
+                  isAnimationActive={false}
+                >
+                  {monthlyData.map((entry) => {
+                    const isSelectedMonth = selectedPeriod === `MONTH:${entry.month}`;
+                    return (
+                      <Cell
+                        key={`m-${entry.month}`}
+                        fill={isSelectedMonth ? '#4f46e5' : '#f43f5e'}
+                        opacity={
+                          selectedPeriod.startsWith('MONTH:') && !isSelectedMonth ? 0.55 : 1
+                        }
+                      />
+                    );
+                  })}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="lg:col-span-4 space-y-1.5 max-h-60 overflow-y-auto pr-1">
+            {[...monthlyData].reverse().map((item) => {
+              const isSelectedMonth = selectedPeriod === `MONTH:${item.month}`;
+              return (
+                <div
+                  key={item.month}
+                  onClick={() => handleMonthClick(item.month)}
+                  className={`flex items-center justify-between text-xs p-2 rounded-lg transition-all cursor-pointer border ${
+                    isSelectedMonth
+                      ? 'bg-indigo-50 border-indigo-300 text-indigo-950 font-semibold shadow-2xs'
+                      : 'hover:bg-slate-50 border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-semibold text-slate-700">
+                      {item.fullLabel}
+                    </span>
+                    {isSelectedMonth && (
+                      <span className="text-[10px] px-1.5 py-0.2 bg-indigo-600 text-white rounded font-bold">
+                        選択中
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-bold text-slate-800">
+                      支出 ¥{item.expense.toLocaleString()}
+                    </div>
+                    {hasIncomeInMonthly && (
+                      <div
+                        className={`text-[10px] font-mono ${
+                          item.balance >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        収支 {item.balance >= 0 ? '+' : '-'}¥
+                        {Math.abs(item.balance).toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
@@ -259,8 +464,8 @@ export const CategoryChart: React.FC<CategoryChartProps> = React.memo(({
                         <Cell
                           key={`cell-${index}`}
                           fill={COLORS[index % COLORS.length]}
-                          stroke={isSelected ? '#1e1b4b' : '#fff'}
-                          strokeWidth={isSelected ? 3 : 1}
+                          stroke={isSelected ? '#6366f1' : 'none'}
+                          strokeWidth={isSelected ? 3 : 0}
                           className="transition-all cursor-pointer hover:opacity-80"
                         />
                       );

@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, AlertCircle, Database, Cloud } from 'lucide-react';
-import { decodeCsvBuffer, parseMoneyForwardCsv } from '../utils/csvParser';
+import { decodeCsvBuffer, parseMoneyForwardCsv, mergeAndDeduplicateRecords } from '../utils/csvParser';
 import { MoneyForwardRecord, AppSettings, AutoRule } from '../types';
 
 interface FileUploaderProps {
@@ -30,8 +30,15 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
-  const processFile = async (file: File) => {
-    if (!file.name.endsWith('.csv') && !file.type.includes('csv') && !file.type.includes('text')) {
+  const processFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const csvFiles = files.filter(
+      (f) => f.name.toLowerCase().endsWith('.csv') || f.type.includes('csv') || f.type.includes('text')
+    );
+
+    if (csvFiles.length === 0) {
       setError('CSVファイル（.csv）を選択してください。');
       return;
     }
@@ -40,22 +47,39 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
     setError(null);
 
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      const decodedText = decodeCsvBuffer(arrayBuffer);
-      const records = parseMoneyForwardCsv(decodedText);
+      let merged: MoneyForwardRecord[] = [];
+      let lastDecoded = '';
 
-      if (records.length === 0) {
+      for (const file of csvFiles) {
+        const arrayBuffer = await file.arrayBuffer();
+        const decodedText = decodeCsvBuffer(arrayBuffer);
+        lastDecoded = decodedText;
+        const parsed = parseMoneyForwardCsv(decodedText);
+        if (merged.length === 0) {
+          merged = parsed;
+        } else if (parsed.length > 0) {
+          merged = mergeAndDeduplicateRecords(merged, parsed).mergedRecords;
+        }
+      }
+
+      if (merged.length === 0) {
         setError('CSVから明細データを取得できませんでした。マネーフォワードのCSVフォーマットか確認してください。');
         setIsLoading(false);
         return;
       }
 
-      onDataLoaded(records, file.name, decodedText);
+      const displayFileName =
+        csvFiles.length === 1
+          ? csvFiles[0].name
+          : `${csvFiles[0].name} ほか${csvFiles.length - 1}件`;
+
+      onDataLoaded(merged, displayFileName, lastDecoded);
     } catch (err: any) {
       console.error('File parsing error:', err);
       setError(`CSVの読み込み中にエラーが発生しました: ${err.message || err}`);
     } finally {
       setIsLoading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -73,13 +97,13 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      processFile(e.dataTransfer.files[0]);
+      processFiles(e.dataTransfer.files);
     }
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      processFile(e.target.files[0]);
+      processFiles(e.target.files);
     }
   };
 
@@ -159,6 +183,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
           ref={fileInputRef}
           onChange={handleFileInputChange}
           accept=".csv,text/csv"
+          multiple
           className="hidden"
         />
 
@@ -173,9 +198,9 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
 
           <div>
             <p className="text-base font-semibold text-slate-700">
-              CSVファイルをここにドロップ
+              CSVファイルをここにドロップ（複数同時対応）
             </p>
-            <p className="text-xs text-slate-500 mt-1">または クリックしてファイルを選択</p>
+            <p className="text-xs text-slate-500 mt-1">または クリックして1つ以上のファイルを選択</p>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-400">

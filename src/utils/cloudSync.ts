@@ -8,7 +8,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { AppSettings, AutoRule, MoneyForwardRecord } from '../types';
-import { normalizeYearMonth } from './dateUtils';
+import { normalizeDateString, normalizeYearMonth } from './dateUtils';
 
 const DEVICE_ID_KEY = 'mf_processor_device_id';
 
@@ -184,8 +184,10 @@ export const loadCloudData = async (uid: string): Promise<LoadedCloudData | null
     allRecords.push(...recs);
   });
 
-  // 日付降順でソート
-  allRecords.sort((a, b) => b.date.localeCompare(a.date));
+  // 日付降順でソート（正規化日付で比較）
+  allRecords.sort((a, b) =>
+    normalizeDateString(b.date).localeCompare(normalizeDateString(a.date))
+  );
 
   return {
     records: allRecords,

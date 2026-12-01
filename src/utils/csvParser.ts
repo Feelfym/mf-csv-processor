@@ -1,6 +1,7 @@
 import Papa from 'papaparse';
 import Encoding from 'encoding-japanese';
 import { MoneyForwardRecord } from '../types';
+import { normalizeDateString } from './dateUtils';
 
 /**
  * ArrayBufferからテキストをデコード（Shift-JIS / UTF-8 自動判別）
@@ -32,9 +33,21 @@ export const parseMoneyForwardCsv = (csvText: string): MoneyForwardRecord[] => {
   const rows: MoneyForwardRecord[] = [];
 
   result.data.forEach((row, index) => {
-    // ヘッダー名揺れに対応
-    const calcTargetRaw = row['計算対象'] ?? row['計算対象外'] ?? '1';
-    const date = (row['日付'] ?? row['取引日'] ?? row['日時'] ?? '').trim();
+    // ヘッダー名揺れに対応（「計算対象外」列の場合は真偽を反転）
+    const hasCalcTarget = row['計算対象'] !== undefined;
+    const hasCalcExclude = row['計算対象外'] !== undefined;
+    const isTruthyFlag = (val: string) => {
+      const normalized = val.trim().toLowerCase();
+      return normalized === '1' || normalized === 'true' || normalized === '○';
+    };
+    const calculationTarget = hasCalcTarget
+      ? isTruthyFlag(row['計算対象'])
+      : hasCalcExclude
+      ? !isTruthyFlag(row['計算対象外'])
+      : true;
+
+    const rawDate = (row['日付'] ?? row['取引日'] ?? row['日時'] ?? '').trim();
+    const date = normalizeDateString(rawDate);
     const content = (row['内容'] ?? row['摘要'] ?? row['利用店名・商品名'] ?? '').trim();
     const amountStr = (row['金額（円）'] ?? row['金額'] ?? row['Amount'] ?? '0').replace(/,/g, '').trim();
     const institution = (row['保有金融機関'] ?? row['金融機関'] ?? row['口座'] ?? '').trim();
@@ -57,7 +70,7 @@ export const parseMoneyForwardCsv = (csvText: string): MoneyForwardRecord[] => {
 
     const record: MoneyForwardRecord = {
       id: mfId ? `mf-${mfId}` : `row-${Date.now()}-${index}-${Math.random().toString(36).substring(2, 7)}`,
-      calculationTarget: calcTargetRaw === '1' || calcTargetRaw === 'true' || calcTargetRaw === '○',
+      calculationTarget,
       date,
       content,
       amount: rawAmount,
@@ -66,7 +79,7 @@ export const parseMoneyForwardCsv = (csvText: string): MoneyForwardRecord[] => {
       majorCategory: majorCat || '未分類',
       mediumCategory: mediumCat || '未分類',
       memo,
-      transfer: transferRaw === '1' || transferRaw === 'true' || transferRaw === '○',
+      transfer: isTruthyFlag(transferRaw),
       mfId,
       customFlag,
       customMemo,
@@ -123,8 +136,10 @@ export const mergeAndDeduplicateRecords = (
     }
   });
 
-  // 日付順（降順）でマージ
-  const mergedRecords = [...existing, ...newRecordsToAdd].sort((a, b) => b.date.localeCompare(a.date));
+  // 日付順（降順）でマージ（正規化日付で比較してゼロ埋め揺れを防止）
+  const mergedRecords = [...existing, ...newRecordsToAdd].sort((a, b) =>
+    normalizeDateString(b.date).localeCompare(normalizeDateString(a.date))
+  );
 
   return {
     mergedRecords,

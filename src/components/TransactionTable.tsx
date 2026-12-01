@@ -16,9 +16,13 @@ import {
   SlidersHorizontal,
   X,
   Ban,
+  Pencil,
+  Scissors,
+  Sparkles,
 } from 'lucide-react';
 import { isAnyModalOpen } from '../hooks/useModal';
 import { DEFAULT_FILTERS } from '../utils/filterUtils';
+import { normalizeDateString } from '../utils/dateUtils';
 
 /** 画面幅がモバイル (768px 未満) かどうかを監視（PC/スマホの片側のみマウントしてDOM負荷を半減） */
 const useIsMobile = () => {
@@ -53,13 +57,25 @@ interface MobileRecordCardProps {
   customFlags: string[];
   onToggleSelect: (id: string) => void;
   onUpdateRecord: (id: string, updates: Partial<MoneyForwardRecord>) => void;
+  onEditRecord?: (record: MoneyForwardRecord) => void;
+  onSplitRecord?: (record: MoneyForwardRecord) => void;
+  onCreateRuleFromRecord?: (record: MoneyForwardRecord) => void;
 }
 
 /**
  * モバイル用明細カード（React.memo で変更された1枚だけ再描画し、タップ応答を最速化）
  */
 const MobileRecordCard = React.memo<MobileRecordCardProps>(
-  ({ record, isSelected, customFlags, onToggleSelect, onUpdateRecord }) => {
+  ({
+    record,
+    isSelected,
+    customFlags,
+    onToggleSelect,
+    onUpdateRecord,
+    onEditRecord,
+    onSplitRecord,
+    onCreateRuleFromRecord,
+  }) => {
     const [popState, setPopState] = useState<{
       btn: 'settlement' | 'exclude';
       seq: number;
@@ -261,20 +277,55 @@ const MobileRecordCard = React.memo<MobileRecordCardProps>(
           </select>
         </div>
 
-        {/* 4段目: メモ */}
+        {/* 4段目: メモ & 編集アクション */}
         <div className="space-y-1">
           {record.memo && (
             <p className="text-[11px] text-slate-400 break-words">
               MFメモ: {record.memo}
             </p>
           )}
-          <input
-            type="text"
-            placeholder="メモを入力..."
-            value={record.customMemo || ''}
-            onChange={(e) => onUpdateRecord(record.id, { customMemo: e.target.value })}
-            className="w-full text-sm px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg focus:outline-none transition-colors"
-          />
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              placeholder="メモを入力..."
+              value={record.customMemo || ''}
+              onChange={(e) => onUpdateRecord(record.id, { customMemo: e.target.value })}
+              className="flex-1 min-w-0 text-sm px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg focus:outline-none transition-colors"
+            />
+            {onSplitRecord && !isTransfer && Math.abs(record.amount) >= 2 && (
+              <button
+                type="button"
+                onClick={() => onSplitRecord(record)}
+                className="p-2 text-slate-400 hover:text-amber-700 bg-slate-50 hover:bg-amber-50 border border-slate-200 rounded-lg transition-colors cursor-pointer shrink-0 touch-manipulation"
+                title="折半・分割"
+                aria-label="明細を折半・分割"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onCreateRuleFromRecord && record.content && (
+              <button
+                type="button"
+                onClick={() => onCreateRuleFromRecord(record)}
+                className="p-2 text-slate-400 hover:text-indigo-600 bg-slate-50 hover:bg-indigo-50 border border-slate-200 rounded-lg transition-colors cursor-pointer shrink-0 touch-manipulation"
+                title="この内容で自動ルール作成"
+                aria-label="この内容で自動ルール作成"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onEditRecord && (
+              <button
+                type="button"
+                onClick={() => onEditRecord(record)}
+                className="p-2 text-slate-400 hover:text-indigo-600 bg-slate-50 hover:bg-indigo-50 border border-slate-200 rounded-lg transition-colors cursor-pointer shrink-0 touch-manipulation"
+                title="明細を編集・削除"
+                aria-label="明細を編集"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -290,6 +341,9 @@ interface DesktopRecordRowProps {
   onFocusRow: (index: number) => void;
   onToggleSelect: (id: string) => void;
   onUpdateRecord: (id: string, updates: Partial<MoneyForwardRecord>) => void;
+  onEditRecord?: (record: MoneyForwardRecord) => void;
+  onSplitRecord?: (record: MoneyForwardRecord) => void;
+  onCreateRuleFromRecord?: (record: MoneyForwardRecord) => void;
   setRowRef: (index: number, el: HTMLTableRowElement | null) => void;
 }
 
@@ -306,6 +360,9 @@ const DesktopRecordRow = React.memo<DesktopRecordRowProps>(
     onFocusRow,
     onToggleSelect,
     onUpdateRecord,
+    onEditRecord,
+    onSplitRecord,
+    onCreateRuleFromRecord,
     setRowRef,
   }) => {
     const [popState, setPopState] = useState<{
@@ -511,21 +568,58 @@ const DesktopRecordRow = React.memo<DesktopRecordRowProps>(
           </div>
         </td>
 
-        {/* メモ */}
+        {/* メモ & 行操作 */}
         <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-          <div className="space-y-1">
-            {record.memo && (
-              <p className="text-[11px] text-slate-400 truncate max-w-xs" title={`MFメモ: ${record.memo}`}>
-                {record.memo}
-              </p>
-            )}
-            <input
-              type="text"
-              placeholder="メモ... (Enterで編集)"
-              value={record.customMemo || ''}
-              onChange={(e) => onUpdateRecord(record.id, { customMemo: e.target.value })}
-              className="w-full text-xs px-2 py-0.5 bg-slate-50 hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-indigo-500 rounded focus:outline-none transition-colors"
-            />
+          <div className="flex items-center gap-1.5">
+            <div className="space-y-1 flex-1 min-w-0">
+              {record.memo && (
+                <p className="text-[11px] text-slate-400 truncate max-w-xs" title={`MFメモ: ${record.memo}`}>
+                  {record.memo}
+                </p>
+              )}
+              <input
+                type="text"
+                placeholder="メモ... (Enterで編集)"
+                value={record.customMemo || ''}
+                onChange={(e) => onUpdateRecord(record.id, { customMemo: e.target.value })}
+                className="w-full text-xs px-2 py-0.5 bg-slate-50 hover:bg-white focus:bg-white border border-transparent hover:border-slate-300 focus:border-indigo-500 rounded focus:outline-none transition-colors"
+              />
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              {onSplitRecord && !isTransfer && Math.abs(record.amount) >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => onSplitRecord(record)}
+                  className="p-1 text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded transition-colors cursor-pointer"
+                  title="明細を折半・分割"
+                  aria-label="明細を折半・分割"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onCreateRuleFromRecord && record.content && (
+                <button
+                  type="button"
+                  onClick={() => onCreateRuleFromRecord(record)}
+                  className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors cursor-pointer"
+                  title="この内容で自動ルール作成"
+                  aria-label="この内容で自動ルール作成"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onEditRecord && (
+                <button
+                  type="button"
+                  onClick={() => onEditRecord(record)}
+                  className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors cursor-pointer"
+                  title="明細を編集・削除 (e)"
+                  aria-label="明細を編集"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </td>
       </tr>
@@ -540,6 +634,9 @@ interface TransactionTableProps {
   onFiltersChange: (newFilters: FilterOptions) => void;
   customFlags: string[];
   onUpdateRecord: (id: string, updates: Partial<MoneyForwardRecord>) => void;
+  onEditRecord?: (record: MoneyForwardRecord) => void;
+  onSplitRecord?: (record: MoneyForwardRecord) => void;
+  onCreateRuleFromRecord?: (record: MoneyForwardRecord) => void;
   onBatchUpdateFlag: (selectedIds: string[], newFlag: string) => void;
   onOpenShortcutHelp: () => void;
   onOpenAddRecord?: () => void;
@@ -553,6 +650,9 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
   onFiltersChange,
   customFlags,
   onUpdateRecord,
+  onEditRecord,
+  onSplitRecord,
+  onCreateRuleFromRecord,
   onBatchUpdateFlag,
   onOpenShortcutHelp,
   onOpenAddRecord,
@@ -601,7 +701,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
     return [...records].sort((a, b) => {
       let compare = 0;
       if (sortField === 'date') {
-        compare = a.date.localeCompare(b.date);
+        compare = normalizeDateString(a.date).localeCompare(normalizeDateString(b.date));
       } else if (sortField === 'amount') {
         compare = a.amount - b.amount;
       } else if (sortField === 'content') {
@@ -705,17 +805,17 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
         return;
       }
 
-      // '?' キーでショートカットヘルプ表示
-      if (e.key === '?') {
-        e.preventDefault();
-        onOpenShortcutHelp();
-        return;
-      }
-
       // 'n' キーで新規明細追加
       if (e.key.toLowerCase() === 'n' && onOpenAddRecord) {
         e.preventDefault();
         onOpenAddRecord();
+        return;
+      }
+
+      // 'e' キーでフォーカス行の明細編集モーダルを開く
+      if (e.key.toLowerCase() === 'e' && onEditRecord && paginatedRecords[focusedIndex]) {
+        e.preventDefault();
+        onEditRecord(paginatedRecords[focusedIndex]);
         return;
       }
 
@@ -841,7 +941,7 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
     handleToggleSelectRow,
     onBatchUpdateFlag,
     onUpdateRecord,
-    onOpenShortcutHelp,
+    onEditRecord,
     onOpenAddRecord,
     actualSearchRef,
   ]);
@@ -1179,6 +1279,9 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                   customFlags={customFlags}
                   onToggleSelect={handleToggleSelectRow}
                   onUpdateRecord={onUpdateRecord}
+                  onEditRecord={onEditRecord}
+                  onSplitRecord={onSplitRecord}
+                  onCreateRuleFromRecord={onCreateRuleFromRecord}
                 />
               ))}
             </div>
@@ -1260,6 +1363,9 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
                   onFocusRow={handleFocusRow}
                   onToggleSelect={handleToggleSelectRow}
                   onUpdateRecord={onUpdateRecord}
+                  onEditRecord={onEditRecord}
+                  onSplitRecord={onSplitRecord}
+                  onCreateRuleFromRecord={onCreateRuleFromRecord}
                   setRowRef={setRowRef}
                 />
               ))
