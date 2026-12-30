@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, FileText, CheckCircle2, AlertCircle, Database, Cloud } from 'lucide-react';
 import { decodeCsvBuffer, parseMoneyForwardCsv, mergeAndDeduplicateRecords } from '../utils/csvParser';
+import { normalizeSettings } from '../utils/storage';
 import { MoneyForwardRecord, AppSettings, AutoRule } from '../types';
 
 interface FileUploaderProps {
@@ -124,7 +125,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({
           onRestoreBackup({
             records: parsed.records,
             rules: Array.isArray(parsed.rules) ? parsed.rules : [],
-            settings: parsed.settings,
+            settings: normalizeSettings(parsed.settings),
             fileName: parsed.fileName || null,
             selectedPeriod: parsed.selectedPeriod || 'ALL',
           });

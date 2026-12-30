@@ -75,6 +75,14 @@ const groupRecordsByMonth = (
   return map;
 };
 
+const sanitizeSelectedPeriod = (period?: string): string => {
+  const trimmed = String(period || 'ALL').trim();
+  if (/^(ALL|YEAR:\d{4}|MONTH:\d{4}-(0[1-9]|1[0-2]))$/.test(trimmed)) {
+    return trimmed;
+  }
+  return 'ALL';
+};
+
 const sanitizeUrl = (url?: string): string => {
   const trimmed = (url || '').trim();
   if (!trimmed) return '';
@@ -220,6 +228,7 @@ export const saveCloudData = async (
 
   const batch = writeBatch(db);
   let writtenMonths = 0;
+  const nextMonthSnapshots = new Map(syncedMonthSnapshots);
 
   // 追加・更新された月ドキュメントだけ書き込み
   for (const [ym, recs] of grouped.entries()) {
@@ -231,7 +240,7 @@ export const saveCloudData = async (
         records: recs,
         updatedAt: now,
       });
-      syncedMonthSnapshots.set(ym, serialized);
+      nextMonthSnapshots.set(ym, serialized);
       writtenMonths++;
     }
   }
@@ -242,21 +251,20 @@ export const saveCloudData = async (
     if (!currentMonthSet.has(oldYm)) {
       const oldRef = doc(db, 'users', uid, 'months', oldYm);
       batch.delete(oldRef);
-      syncedMonthSnapshots.delete(oldYm);
+      nextMonthSnapshots.delete(oldYm);
     }
   }
-  syncedMonthsSet = currentMonthSet;
 
   // メタデータを更新
   const metaRef = doc(db, 'users', uid, 'meta', 'state');
   const metaDoc: CloudMeta = {
     fileName: payload.fileName ? String(payload.fileName).slice(0, 500) : null,
-    selectedPeriod: payload.selectedPeriod || 'ALL',
+    selectedPeriod: sanitizeSelectedPeriod(payload.selectedPeriod),
     settings: {
-      gasWebAppUrl: sanitizeUrl(payload.settings.gasWebAppUrl),
-      googleDriveFolderId: String(payload.settings.googleDriveFolderId || '').slice(0, 256),
-      notebookLmUrl: sanitizeUrl(payload.settings.notebookLmUrl),
-      customFlags: (payload.settings.customFlags || [])
+      gasWebAppUrl: sanitizeUrl(payload.settings?.gasWebAppUrl),
+      googleDriveFolderId: String(payload.settings?.googleDriveFolderId || '').slice(0, 256),
+      notebookLmUrl: sanitizeUrl(payload.settings?.notebookLmUrl),
+      customFlags: (payload.settings?.customFlags || [])
         .map((f) => String(f || '').trim().slice(0, 100))
         .filter(Boolean)
         .slice(0, 50),
@@ -270,5 +278,13 @@ export const saveCloudData = async (
   batch.set(metaRef, metaDoc);
 
   await batch.commit();
+
+  // コミット成功後にのみローカル差分キャッシュを確定する（失敗時に未送信分がスキップされるのを防止）
+  syncedMonthSnapshots.clear();
+  for (const [ym, serialized] of nextMonthSnapshots.entries()) {
+    syncedMonthSnapshots.set(ym, serialized);
+  }
+  syncedMonthsSet = currentMonthSet;
+
   return { updatedAt: now, writtenMonths };
 };

@@ -42,29 +42,42 @@ export const DEFAULT_RULES: AutoRule[] = [
   },
 ];
 
+export const normalizeSettings = (raw?: Partial<AppSettings> | null): AppSettings => {
+  const parsed = raw && typeof raw === 'object' ? raw : {};
+
+  let flags: string[] =
+    Array.isArray(parsed.customFlags) && parsed.customFlags.length > 0
+      ? parsed.customFlags.filter((f): f is string => typeof f === 'string' && f.trim() !== '')
+      : [...DEFAULT_FLAGS];
+
+  if (flags.length === 0) {
+    flags = [...DEFAULT_FLAGS];
+  }
+  if (!flags.includes('未設定')) {
+    flags = ['未設定', ...flags];
+  }
+  if (!flags.includes('清算済み') && !flags.includes('精算済み')) {
+    const idx = flags.indexOf('清算対象');
+    if (idx !== -1) {
+      flags = [...flags.slice(0, idx + 1), '清算済み', ...flags.slice(idx + 1)];
+    } else {
+      flags = [...flags, '清算済み'];
+    }
+  }
+
+  return {
+    gasWebAppUrl: typeof parsed.gasWebAppUrl === 'string' ? parsed.gasWebAppUrl : '',
+    googleDriveFolderId: typeof parsed.googleDriveFolderId === 'string' ? parsed.googleDriveFolderId : '',
+    notebookLmUrl: typeof parsed.notebookLmUrl === 'string' ? parsed.notebookLmUrl : '',
+    customFlags: flags,
+  };
+};
+
 export const loadSettings = (): AppSettings => {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw);
-
-    // 既存設定に「清算済み」がなければ自動で追加
-    let flags: string[] = parsed.customFlags && parsed.customFlags.length > 0 ? parsed.customFlags : DEFAULT_FLAGS;
-    if (!flags.includes('清算済み') && !flags.includes('精算済み')) {
-      const idx = flags.indexOf('清算対象');
-      if (idx !== -1) {
-        flags = [...flags.slice(0, idx + 1), '清算済み', ...flags.slice(idx + 1)];
-      } else {
-        flags = [...flags, '清算済み'];
-      }
-    }
-
-    return {
-      gasWebAppUrl: parsed.gasWebAppUrl || '',
-      googleDriveFolderId: parsed.googleDriveFolderId || '',
-      notebookLmUrl: parsed.notebookLmUrl || '',
-      customFlags: flags,
-    };
+    return normalizeSettings(JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }

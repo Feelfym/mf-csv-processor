@@ -730,12 +730,36 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
     }
   }, [focusedIndex]);
 
-  // ページ変更時やリスト減少時にフォーカスインデックスを補正
+  // ページ変更時やリスト減少時にページ番号・フォーカスインデックスを補正
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   useEffect(() => {
     if (paginatedRecords.length > 0 && focusedIndex >= paginatedRecords.length) {
       setFocusedIndex(paginatedRecords.length - 1);
     }
   }, [paginatedRecords.length, focusedIndex]);
+
+  // 期間変更・フィルタ・削除で非表示になった行を selectedIds から自動除外
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const visibleIdSet = new Set(records.map((r) => r.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (visibleIdSet.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [records]);
 
   // 一括選択トグル
   const isAllSelected =
@@ -1102,7 +1126,10 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
           {/* 振替非表示トグル */}
           <button
             type="button"
-            onClick={() => onFiltersChange({ ...filters, hideTransfers: !filters.hideTransfers })}
+            onClick={() => {
+              onFiltersChange({ ...filters, hideTransfers: !filters.hideTransfers });
+              setCurrentPage(1);
+            }}
             className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
               filters.hideTransfers
                 ? 'bg-slate-100 text-slate-700 border-slate-300'
@@ -1116,7 +1143,10 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
           {/* 支出のみトグル */}
           <button
             type="button"
-            onClick={() => onFiltersChange({ ...filters, onlyExpense: !filters.onlyExpense })}
+            onClick={() => {
+              onFiltersChange({ ...filters, onlyExpense: !filters.onlyExpense });
+              setCurrentPage(1);
+            }}
             className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
               filters.onlyExpense
                 ? 'bg-rose-50 text-rose-700 border-rose-200'

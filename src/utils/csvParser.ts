@@ -1,7 +1,7 @@
 import Papa from 'papaparse';
 import Encoding from 'encoding-japanese';
 import { MoneyForwardRecord } from '../types';
-import { normalizeDateString } from './dateUtils';
+import { normalizeDateString, normalizeYearMonth } from './dateUtils';
 
 /**
  * ArrayBufferからテキストをデコード（Shift-JIS / UTF-8 自動判別）
@@ -157,12 +157,8 @@ export const getMonthsBreakdown = (
   const monthMap = new Map<string, { count: number; totalExpense: number }>();
 
   records.forEach((r) => {
-    if (!r.date) return;
-    const match = r.date.match(/^(\d{4})[/-](\d{1,2})/);
-    if (match) {
-      const yyyy = match[1];
-      const mm = match[2].padStart(2, '0');
-      const ym = `${yyyy}-${mm}`;
+    const ym = normalizeYearMonth(r.date);
+    if (ym) {
       const prev = monthMap.get(ym) || { count: 0, totalExpense: 0 };
       monthMap.set(ym, {
         count: prev.count + 1,

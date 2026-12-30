@@ -17,6 +17,7 @@ export const normalizeDateString = (dateStr: string): string => {
 
 /**
  * 日付文字列から YYYY-MM を抽出して正規化 (例: "2026/08/01" -> "2026-08", "2026/8/1" -> "2026-08")
+ * 月が 1〜12 の範囲外の場合は null を返す
  */
 export const normalizeYearMonth = (dateStr: string): string | null => {
   if (!dateStr) return null;
@@ -24,7 +25,9 @@ export const normalizeYearMonth = (dateStr: string): string | null => {
   const match = cleaned.match(/^(\d{4})-(\d{1,2})/);
   if (!match) return null;
   const year = match[1];
-  const month = match[2].padStart(2, '0');
+  const monthNum = parseInt(match[2], 10);
+  if (monthNum < 1 || monthNum > 12) return null;
+  const month = String(monthNum).padStart(2, '0');
   return `${year}-${month}`;
 };
 

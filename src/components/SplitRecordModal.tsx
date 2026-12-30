@@ -45,7 +45,9 @@ export const SplitRecordModal: React.FC<SplitRecordModalProps> = ({
       const abs = Math.abs(record.amount);
       const half = Math.floor(abs / 2);
       setFirstAmountStr(String(half));
-      setFirstFlag(customFlags.includes('清算対象') ? '清算対象' : '未設定');
+      setFirstFlag(
+        !record.transfer && customFlags.includes('清算対象') ? '清算対象' : '未設定'
+      );
       setSecondFlag(customFlags.includes('除外') ? '除外' : '未設定');
       const baseMemo = record.customMemo ? `${record.customMemo} / ` : '';
       setFirstMemo(`${baseMemo}元金額 ¥${abs.toLocaleString()} から分割（清算分）`);
@@ -88,29 +90,41 @@ export const SplitRecordModal: React.FC<SplitRecordModalProps> = ({
 
     const parsedSecond = totalAbs - parsedFirst;
     const sign = isExpense ? -1 : 1;
-    const ts = Date.now();
+    const ts = Date.now().toString(36);
     const rand = Math.random().toString(36).slice(2, 6);
 
-    // 元の mfId は片方に残して次回CSV再取り込み時の重複復活を防止
-    const secondMfId = record.mfId ? `${record.mfId}-split`.slice(0, 128) : '';
+    const resolveSplitFlag = (flag: string) => {
+      if (record.transfer && (flag === '清算対象' || flag === '精算対象')) {
+        return '未設定';
+      }
+      return flag || '未設定';
+    };
+
+    const withUniqueSuffix = (base: string, suffix: string) =>
+      `${base.slice(0, Math.max(1, 128 - suffix.length))}${suffix}`;
+
+    // 元の mfId は片方に残して次回CSV再取り込み時の重複復活を防止し、2件目は複数回分割でも衝突しない一意IDを付与
+    const secondMfId = record.mfId
+      ? withUniqueSuffix(record.mfId, `-s${ts}${rand}`)
+      : '';
 
     const partA: MoneyForwardRecord = {
       ...record,
-      id: `${record.id}-a-${ts}`.slice(0, 128),
+      id: withUniqueSuffix(record.id, `-a${ts}`),
       amount: sign * parsedFirst,
       rawAmount: sign * parsedFirst,
-      customFlag: firstFlag || '未設定',
+      customFlag: resolveSplitFlag(firstFlag),
       customMemo: firstMemo.trim().slice(0, 2000),
       selected: false,
     };
 
     const partB: MoneyForwardRecord = {
       ...record,
-      id: `${record.id}-b-${ts}-${rand}`.slice(0, 128),
+      id: withUniqueSuffix(record.id, `-b${ts}${rand}`),
       mfId: secondMfId,
       amount: sign * parsedSecond,
       rawAmount: sign * parsedSecond,
-      customFlag: secondFlag || '未設定',
+      customFlag: resolveSplitFlag(secondFlag),
       customMemo: secondMemo.trim().slice(0, 2000),
       selected: false,
     };
@@ -229,7 +243,11 @@ export const SplitRecordModal: React.FC<SplitRecordModalProps> = ({
                   className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 font-semibold text-indigo-700"
                 >
                   {customFlags.map((flag) => (
-                    <option key={flag} value={flag}>
+                    <option
+                      key={flag}
+                      value={flag}
+                      disabled={record.transfer && (flag === '清算対象' || flag === '精算対象')}
+                    >
                       {flag}
                     </option>
                   ))}
@@ -272,7 +290,11 @@ export const SplitRecordModal: React.FC<SplitRecordModalProps> = ({
                   className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 font-semibold text-slate-700"
                 >
                   {customFlags.map((flag) => (
-                    <option key={flag} value={flag}>
+                    <option
+                      key={flag}
+                      value={flag}
+                      disabled={record.transfer && (flag === '清算対象' || flag === '精算対象')}
+                    >
                       {flag}
                     </option>
                   ))}

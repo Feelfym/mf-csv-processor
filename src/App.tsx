@@ -3,6 +3,7 @@ import { MoneyForwardRecord, AppSettings, AutoRule, FilterOptions } from './type
 import {
   loadSettings,
   saveSettings,
+  normalizeSettings,
   loadRules,
   saveRules,
   loadStoredData,
@@ -73,6 +74,18 @@ const setLastCloudSyncAt = (ts: number): void => {
   } catch {
     // ignore
   }
+};
+
+/** CSV追加取り込み時にファイル名が延々と連結されないよう要約する */
+const buildMergedFileName = (current: string | null, incoming: string): string => {
+  const incomingClean = incoming.trim();
+  if (!current || current === incomingClean) return incomingClean;
+  const multiMatch = current.match(/^(.+?)\s+ほか(\d+)件$/);
+  if (multiMatch) {
+    return `${incomingClean} ほか${parseInt(multiMatch[2], 10) + 1}件`;
+  }
+  const parts = current.split(/\s+\+\s+/).filter(Boolean);
+  return `${incomingClean} ほか${parts.length}件`;
 };
 
 /** 履歴の最大保持数 */
@@ -356,10 +369,18 @@ export function App() {
       if (!loaded) return;
       const hadRecords = recordsRef.current.length > 0;
       skipNextCloudPushRef.current = true;
+      // 他端末の最新データを取り込んだ後は古いローカルUndo履歴で上書きしないようリセット
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      syncHistoryState();
+
       recordsRef.current = loaded.records;
       fileNameRef.current = loaded.fileName;
       rulesRef.current = loaded.rules;
-      settingsRef.current = loaded.settings || settingsRef.current;
+      const normalizedSettings = loaded.settings
+        ? normalizeSettings(loaded.settings)
+        : settingsRef.current;
+      settingsRef.current = normalizedSettings;
 
       setRecords(loaded.records);
       setFileName(loaded.fileName);
@@ -368,8 +389,8 @@ export function App() {
         saveRules(loaded.rules);
       }
       if (loaded.settings) {
-        setSettings(loaded.settings);
-        saveSettings(loaded.settings);
+        setSettings(normalizedSettings);
+        saveSettings(normalizedSettings);
       }
       if (!options.preserveView || !hadRecords) {
         const nextPeriod = loaded.selectedPeriod || 'ALL';
@@ -378,7 +399,7 @@ export function App() {
       }
       setLastCloudSyncAt(loaded.updatedAt);
     },
-    []
+    [syncHistoryState]
   );
 
   const pushToCloud = useCallback(
@@ -678,11 +699,20 @@ export function App() {
     setSyncStatus('syncing');
     setSyncError(null);
     try {
+      // 未送信のローカル変更がある場合は優先してクラウドへ反映する
+      if (cloudSaveTimerRef.current) {
+        clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+        await pushToCloud(user.uid, false);
+        showToast('success', 'この端末の変更をクラウドへ同期しました');
+        return;
+      }
+
       const meta = await fetchCloudMeta(user.uid);
       if (meta && meta.updatedAt > getLastCloudSyncAt() && meta.deviceId !== getDeviceId()) {
         const loaded = await loadCloudData(user.uid);
         if (loaded) {
-          applyLoadedCloudData(loaded);
+          applyLoadedCloudData(loaded, { preserveView: true });
           showToast('success', `クラウドの最新データ（${loaded.records.length} 件）を取得しました`);
         }
         setSyncStatus('synced');
@@ -836,7 +866,7 @@ export function App() {
       );
 
       commitRecords(mergedRecords, 'CSVの追加取り込み', {
-        fileName: `${fileName || 'merged'} + ${pendingImport.fileName}`,
+        fileName: buildMergedFileName(fileName, pendingImport.fileName),
       });
 
       showToast(
@@ -859,20 +889,27 @@ export function App() {
     fileName: string | null;
     selectedPeriod: string;
   }) => {
+    const normalizedSettings = normalizeSettings(backupData.settings);
+    const safePeriod =
+      backupData.selectedPeriod &&
+      /^(ALL|YEAR:\d{4}|MONTH:\d{4}-(0[1-9]|1[0-2]))$/.test(backupData.selectedPeriod)
+        ? backupData.selectedPeriod
+        : 'ALL';
+
     commitRecords(backupData.records, 'バックアップからの復元', { fileName: backupData.fileName });
     setRules(backupData.rules);
-    setSettings(backupData.settings);
-    setSelectedPeriod(backupData.selectedPeriod || 'ALL');
+    setSettings(normalizedSettings);
+    setSelectedPeriod(safePeriod);
     setFilters(DEFAULT_FILTERS);
 
     // ストレージにも即時反映
     const saveResult = saveStoredData({
       records: backupData.records,
       fileName: backupData.fileName,
-      selectedPeriod: backupData.selectedPeriod,
+      selectedPeriod: safePeriod,
     });
     saveRules(backupData.rules);
-    saveSettings(backupData.settings);
+    saveSettings(normalizedSettings);
 
     if (!saveResult.ok) {
       setStorageError(saveResult.message);
@@ -1192,8 +1229,15 @@ export function App() {
   const handleExportCsv = () => {
     if (fullyFilteredRecords.length === 0) return;
     const periodSuffix = selectedPeriod !== 'ALL' ? `_${selectedPeriod.replace(':', '_')}` : '';
-    const outName = fileName
-      ? fileName.replace('.csv', `${periodSuffix}_processed.csv`)
+    const baseName = fileName
+      ? fileName
+          .replace(/\s+ほか\d+件$/, '')
+          .split(/\s+\+\s+/)[0]
+          .replace(/\.csv$/i, '')
+          .trim()
+      : '';
+    const outName = baseName
+      ? `${baseName}${periodSuffix}_processed.csv`
       : `mf_processed${periodSuffix}_${new Date().toISOString().slice(0, 10)}.csv`;
     exportRecordsToCsv(fullyFilteredRecords, outName);
     showToast('success', `${fullyFilteredRecords.length} 件のCSVファイルをダウンロードしました`);

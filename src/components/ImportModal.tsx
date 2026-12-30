@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useModal } from '../hooks/useModal';
 import { MoneyForwardRecord } from '../types';
 import { getMonthsBreakdown } from '../utils/csvParser';
+import { normalizeYearMonth } from '../utils/dateUtils';
 import { FileSpreadsheet, Calendar, CheckSquare, Square, RefreshCw, PlusCircle, X, AlertCircle } from 'lucide-react';
 
 interface ImportModalProps {
@@ -63,11 +64,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   // 選択された月だけに絞り込んだレコード一覧
   const filteredRecordsToImport = rawRecords.filter((r) => {
-    if (!r.date) return false;
-    const match = r.date.match(/^(\d{4})[/-](\d{1,2})/);
-    if (!match) return false;
-    const ym = `${match[1]}-${match[2].padStart(2, '0')}`;
-    return selectedMonths.has(ym);
+    const ym = normalizeYearMonth(r.date);
+    return ym !== null && selectedMonths.has(ym);
   });
 
   const handleExecute = () => {

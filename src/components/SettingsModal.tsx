@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useModal } from '../hooks/useModal';
 import { AppSettings, AutoRule, MoneyForwardRecord } from '../types';
-import { getStorageUsageBytes } from '../utils/storage';
+import { getStorageUsageBytes, normalizeSettings } from '../utils/storage';
 import {
   X,
   Save,
@@ -142,17 +142,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         if (!confirm(confirmMsg)) return;
 
+        const normalizedSettings = normalizeSettings(parsed.settings || localSettings);
+
         if (onRestoreFullBackup) {
           onRestoreFullBackup({
             records: parsed.records,
             rules: Array.isArray(parsed.rules) ? parsed.rules : [],
-            settings: parsed.settings || localSettings,
+            settings: normalizedSettings,
             fileName: parsed.fileName || null,
             selectedPeriod: parsed.selectedPeriod || 'ALL',
           });
         }
 
-        setLocalSettings(parsed.settings || localSettings);
+        setLocalSettings(normalizedSettings);
         setMigrationMessage(`${count} 件のデータを完全復元しました！`);
         setTimeout(() => {
           setMigrationMessage(null);
