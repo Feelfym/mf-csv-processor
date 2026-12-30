@@ -21,7 +21,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { isAnyModalOpen } from '../hooks/useModal';
-import { DEFAULT_FILTERS } from '../utils/filterUtils';
+import { applyFiltersToRecords, DEFAULT_FILTERS } from '../utils/filterUtils';
 import { normalizeDateString } from '../utils/dateUtils';
 
 /** 画面幅がモバイル (768px 未満) かどうかを監視（PC/スマホの片側のみマウントしてDOM負荷を半減） */
@@ -980,18 +980,65 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
       .reduce((acc, r) => acc + (r.amount < 0 ? Math.abs(r.amount) : -r.amount), 0);
   }, [records, selectedIds]);
 
-  // 適用中フィルタ件数（モバイルのフィルタボタンバッジ用）
-  const activeFilterCount =
-    (filters.selectedFlag !== 'ALL' ? 1 : 0) +
+  // フラグ以外の条件（検索・大項目・支出のみ・振替）を適用した件数マップ（バッジ件数表示用）
+  const flagCounts = useMemo(() => {
+    const base = applyFiltersToRecords(allPeriodRecords, {
+      ...filters,
+      selectedFlag: 'ALL',
+    });
+    const counts: Record<string, number> = { ALL: base.length };
+    base.forEach((r) => {
+      const f = r.customFlag && r.customFlag !== '未設定' ? r.customFlag : '未設定';
+      counts[f] = (counts[f] || 0) + 1;
+    });
+    return counts;
+  }, [allPeriodRecords, filters]);
+
+  // モバイルの折りたたみ内にある補助フィルタの適用件数
+  const secondaryFilterCount =
     (filters.selectedMajorCategory !== 'ALL' ? 1 : 0) +
     (filters.onlyExpense ? 1 : 0) +
     (!filters.hideTransfers ? 1 : 0);
 
-  const hasAnyFilter = activeFilterCount > 0 || filters.keyword.trim() !== '';
+  const hasAnyFilter =
+    filters.selectedFlag !== 'ALL' ||
+    secondaryFilterCount > 0 ||
+    filters.keyword.trim() !== '';
 
   const handleResetFilters = () => {
     onFiltersChange(DEFAULT_FILTERS);
     setCurrentPage(1);
+  };
+
+  const getFlagBadgeStyle = (flag: string, isActive: boolean): string => {
+    if (flag === 'ALL') {
+      return isActive
+        ? 'bg-slate-800 text-white border-slate-700 shadow-2xs'
+        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100';
+    }
+    if (flag === '清算対象' || flag === '精算対象') {
+      return isActive
+        ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+        : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50';
+    }
+    if (flag === '清算済み' || flag === '精算済み') {
+      return isActive
+        ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+        : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50';
+    }
+    if (flag === '除外') {
+      return isActive
+        ? 'bg-slate-700 text-white border-slate-800 shadow-2xs'
+        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100';
+    }
+    if (flag === '未設定') {
+      return isActive
+        ? 'bg-slate-600 text-white border-slate-700 shadow-2xs'
+        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100';
+    }
+    return isActive
+      ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+      : 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50';
   };
 
   return (
@@ -1029,22 +1076,22 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
             )}
           </div>
 
-          {/* モバイル専用: フィルタ開閉トグルボタン */}
+          {/* モバイル専用: 補助フィルタ開閉トグルボタン */}
           <button
             type="button"
             onClick={() => setIsMobileFilterOpen((prev) => !prev)}
             className={`md:hidden flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer shrink-0 ${
-              isMobileFilterOpen || activeFilterCount > 0
+              isMobileFilterOpen || secondaryFilterCount > 0
                 ? 'bg-indigo-50 text-indigo-700 border-indigo-300'
                 : 'bg-white text-slate-600 border-slate-300'
             }`}
             aria-expanded={isMobileFilterOpen}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>絞込</span>
-            {activeFilterCount > 0 && (
+            <span>詳細</span>
+            {secondaryFilterCount > 0 && (
               <span className="px-1.5 py-0.2 text-[10px] bg-indigo-600 text-white rounded-full font-bold">
-                {activeFilterCount}
+                {secondaryFilterCount}
               </span>
             )}
           </button>
@@ -1077,32 +1124,51 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
           </button>
         </div>
 
-        {/* フィルタ条件群（PCでは常時表示、モバイルでは折りたたみ展開時のみ表示） */}
+        {/* フラグフィルタ（常時表示のバッジUI・件数付きで選択中が一目でわかる） */}
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="フラグで絞り込み">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-0.5 shrink-0">
+            <Tag className="w-3 h-3 text-slate-400" />
+            フラグ:
+          </span>
+          {(['ALL', ...customFlags] as string[]).map((flag) => {
+            const isActive = filters.selectedFlag === flag;
+            const count = flagCounts[flag] || 0;
+            const label = flag === 'ALL' ? 'すべて' : flag;
+            return (
+              <button
+                key={flag}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => {
+                  const nextFlag = flag !== 'ALL' && isActive ? 'ALL' : flag;
+                  onFiltersChange({ ...filters, selectedFlag: nextFlag });
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold transition-all cursor-pointer touch-manipulation select-none ${getFlagBadgeStyle(
+                  flag,
+                  isActive
+                )}`}
+              >
+                {isActive && <Check className="w-3 h-3 shrink-0" />}
+                <span>{label}</span>
+                <span
+                  className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                    isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 補助フィルタ条件群（PCでは常時表示、モバイルでは折りたたみ展開時のみ表示） */}
         <div
           className={`${
             isMobileFilterOpen ? 'flex' : 'hidden'
           } md:flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1 md:pt-0`}
         >
-          {/* フラグフィルタ */}
-          <div className="flex items-center gap-1.5 flex-1 min-w-[140px] md:flex-none">
-            <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <select
-              value={filters.selectedFlag}
-              onChange={(e) => {
-                onFiltersChange({ ...filters, selectedFlag: e.target.value });
-                setCurrentPage(1);
-              }}
-              className="w-full md:w-auto py-1.5 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-            >
-              <option value="ALL">すべてのフラグ</option>
-              {customFlags.map((flag) => (
-                <option key={flag} value={flag}>
-                  {flag}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {/* 大項目フィルタ */}
           <div className="flex items-center gap-1.5 flex-1 min-w-[140px] md:flex-none">
             <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -1178,19 +1244,111 @@ export const TransactionTable: React.FC<TransactionTableProps> = ({
               {sortOrder === 'desc' ? '降順 ↓' : '昇順 ↑'}
             </button>
           </div>
+        </div>
 
-          {/* フィルタ全解除ボタン */}
-          {hasAnyFilter && (
+        {/* 適用中のフィルター一覧（今どんな条件で絞り込まれているかを常時明示・個別解除可能） */}
+        {hasAnyFilter && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 text-[11px]">
+            <span className="font-semibold text-slate-500 mr-0.5 flex items-center gap-1">
+              <Filter className="w-3 h-3 text-indigo-500" />
+              適用中:
+            </span>
+
+            {filters.selectedFlag !== 'ALL' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                <span>フラグ: {filters.selectedFlag}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFiltersChange({ ...filters, selectedFlag: 'ALL' });
+                    setCurrentPage(1);
+                  }}
+                  className="hover:text-indigo-950 cursor-pointer"
+                  aria-label="フラグ絞り込みを解除"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+
+            {filters.selectedMajorCategory !== 'ALL' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                <span>大項目: {filters.selectedMajorCategory}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFiltersChange({ ...filters, selectedMajorCategory: 'ALL' });
+                    setCurrentPage(1);
+                  }}
+                  className="hover:text-indigo-950 cursor-pointer"
+                  aria-label="大項目絞り込みを解除"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+
+            {filters.keyword.trim() !== '' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-300 font-semibold">
+                <span>検索: "{filters.keyword.trim()}"</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFiltersChange({ ...filters, keyword: '' });
+                    setCurrentPage(1);
+                  }}
+                  className="hover:text-slate-900 cursor-pointer"
+                  aria-label="検索条件を解除"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+
+            {filters.onlyExpense && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                <span>支出のみ</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFiltersChange({ ...filters, onlyExpense: false });
+                    setCurrentPage(1);
+                  }}
+                  className="hover:text-rose-900 cursor-pointer"
+                  aria-label="支出のみ絞り込みを解除"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+
+            {!filters.hideTransfers && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                <span>振替を表示中</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFiltersChange({ ...filters, hideTransfers: true });
+                    setCurrentPage(1);
+                  }}
+                  className="hover:text-amber-950 cursor-pointer"
+                  aria-label="振替を非表示に戻す"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+
             <button
               type="button"
               onClick={handleResetFilters}
-              className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
+              className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
-              フィルタ解除
+              <X className="w-3 h-3" />
+              すべて解除
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* PC用 一括操作バー（常にスペースを確保してレイアウトシフト・ガタつきを防止） */}
         <div

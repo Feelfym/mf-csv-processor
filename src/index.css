@@ -210,6 +210,9 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   .dark .bg-emerald-100 {
     background-color: rgba(16, 185, 129, 0.24);
   }
+  .dark .hover\:bg-emerald-50:hover {
+    background-color: rgba(16, 185, 129, 0.22);
+  }
   .dark .hover\:bg-emerald-100:hover,
   .dark .hover\:bg-emerald-100\/80:hover {
     background-color: rgba(16, 185, 129, 0.28);
